@@ -15,7 +15,8 @@ import { performance } from "node:perf_hooks"
 import { renderDonut } from "./src/donut.mjs"
 import { encodePNG } from "./src/png.mjs"
 import { clearImage, sendFrame, hideCursor, showCursor } from "./src/kitty.mjs"
-import { writeFileSync } from "node:fs"
+import { writeFileSync, readFileSync } from "node:fs"
+import { stateAt, DUR, renderSkater } from "./src/skater.mjs"
 
 const argv = process.argv.slice(2)
 const cmd = argv[0] || "demo"
@@ -100,9 +101,9 @@ async function runSelftest(outPath, frames = 6) {
     process.exit(result.pass ? 0 : 1)
   }
 }
-async function runDemo() {
+async function runDemo(frameFn) {
   if (!process.stdout.isTTY) {
-    console.error("pet demo must run inside a terminal (kitty). Try: node pet.mjs demo")
+    console.error("pet demo|skate must run inside a terminal (kitty). Try: node pet.mjs demo")
     process.exit(1)
   }
 
@@ -122,7 +123,7 @@ async function runDemo() {
   let t0 = performance.now()
   let i = 0
   while (alive) {
-    await sendFrame(frameColor())
+    await sendFrame(frameFn())
     i++
     t0 += delay
     const wait = t0 - performance.now()
@@ -136,13 +137,44 @@ async function runDemo() {
   }
 }
 
+/** skate mode: cycles the show reel, or plays agent events from --events FILE
+ * (JSON: {"state": "bail", "ts": <epoch ms>}). Events are written by the
+ * OpenCode plugin in Phase 1; here you can drive it by hand with `pet kick`. */
+function skateFrame() {
+  const evPath = flags.events
+  let lastTs = 0, active = null, t0 = Date.now()
+  return () => {
+    if (evPath) {
+      try {
+        const ev = JSON.parse(readFileSync(evPath, "utf8"))
+        if (ev && ev.ts > lastTs && DUR[ev.state]) { lastTs = ev.ts; active = { state: ev.state, ts: ev.ts } }
+      } catch {}
+    }
+    if (active && Date.now() - active.ts < DUR[active.state] * 1000) {
+      return encodePNG(SIZE, SIZE, renderSkater(SIZE, SIZE, active.state, (Date.now() - active.ts) / 1000))
+    }
+    active = null
+    const { state, lt } = stateAt((Date.now() - t0) / 1000)
+    return encodePNG(SIZE, SIZE, renderSkater(SIZE, SIZE, state, lt))
+  }
+}
+
 async function main() {
-  if (cmd !== "demo") {
-    console.log(`pet ${cmd} — not built yet (phases 1+ coming)`)
+  if (cmd === "kick") {
+    const st = argv[1] || "bail"
+    writeFileSync(flags.out || "/tmp/pet-events.json", JSON.stringify({ state: DUR[st] ? st : "cruise", ts: Date.now() }))
+    console.log("kicked:", st)
     process.exit(0)
   }
-  if (flags.selftest) await runSelftest(flags.out, Number(flags.frames) || 6)
-  else await runDemo()
+  if (cmd === "demo") {
+    if (flags.selftest) await runSelftest(flags.out, Number(flags.frames) || 6)
+    else await runDemo(() => frameColor())
+  } else if (cmd === "skate") {
+    await runDemo(skateFrame())
+  } else {
+    console.log(`pet ${cmd} — coming later`)
+    process.exit(0)
+  }
 }
 
 main().catch(async (e) => {

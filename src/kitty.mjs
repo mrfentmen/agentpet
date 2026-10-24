@@ -30,7 +30,7 @@ function chunkBase64(b64, cb) {
     while (offset < b64.length) {
       const part = b64.slice(offset, offset + CHUNK_SIZE)
       const isLast = offset + CHUNK_SIZE >= b64.length
-      const params = first ? cb.first : `m=${isLast ? 0 : 1}`
+      const params = first ? `${cb.first},m=${isLast ? 0 : 1}` : `m=${isLast ? 0 : 1}`
       await write(tmuxWrap(`\x1b_G${params};${part}\x1b\\`))
       offset += CHUNK_SIZE
       first = false
@@ -51,7 +51,7 @@ export function clearImage(id = 1) {
  */
 export function sendFrame(png, { id = 1, q = 1 } = {}) {
   const b64 = png.toString("base64")
-  return chunkBase64(b64, { first: `a=t,f=100,i=${id},q=${q},m=1` })
+  return chunkBase64(b64, { first: `a=t,f=100,i=${id},q=${q}` })
 }
 
 export function hideCursor() {

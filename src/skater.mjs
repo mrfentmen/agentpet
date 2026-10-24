@@ -23,7 +23,7 @@ const COLORS = {
   wheel: [252, 252, 246],
 }
 
-const DUR = {
+export const DUR = {
   cruise: 1.2,
   push: 1.6,
   ollie: 1.1,
