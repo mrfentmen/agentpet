@@ -1,0 +1,13 @@
+{
+  "name": "agentpet",
+  "version": "0.1.0",
+  "description": "3D terminal pet — skater that reacts to CLI agent events",
+  "type": "module",
+  "bin": {
+    "pet": "./pet.mjs"
+  },
+  "scripts": {
+    "demo": "node pet.mjs demo",
+    "selftest": "node pet.mjs demo --selftest"
+  }
+}
