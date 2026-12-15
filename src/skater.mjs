@@ -21,19 +21,62 @@ const COLORS = {
   shoe: [246, 246, 240],
   deck: [196, 132, 72],
   wheel: [252, 252, 246],
+  rail: [168, 170, 185],
+  railPost: [96, 98, 112],
 }
 
-export const DUR = {
-  cruise: 1.2,
-  push: 1.6,
-  ollie: 1.1,
-  kickflip: 1.25,
-  shuvit: 1.15,
-  bail: 2.4,
-  getup: 1.3,
+/**
+ * Every state the renderer understands, with display metadata used by the CLI,
+ * the event bridge, the trick label and tests. `kind` also drives scene extras
+ * (the rail for grinds, for example). Keep labels short and ASCII: they are
+ * printed into a cell grid next to the pet.
+ */
+export const TRICKS = {
+  cruise:     { label: "cruise",     dur: 1.2,  kind: "ride" },
+  push:       { label: "push",       dur: 1.6,  kind: "ride" },
+  manual:     { label: "manual",     dur: 1.5,  kind: "manual" },
+  powerslide: { label: "powerslide", dur: 1.3,  kind: "ride" },
+  ollie:      { label: "ollie",      dur: 1.1,  kind: "air" },
+  kickflip:   { label: "kickflip",   dur: 1.25, kind: "flip" },
+  heelflip:   { label: "heelflip",   dur: 1.25, kind: "flip" },
+  treflip:    { label: "360 flip",   dur: 1.45, kind: "flip" },
+  impossible: { label: "impossible", dur: 1.35, kind: "flip" },
+  shuvit:     { label: "shuvit",     dur: 1.15, kind: "flip" },
+  shuv360:    { label: "360 shuv",   dur: 1.35, kind: "flip" },
+  hardflip:   { label: "hardflip",   dur: 1.4,  kind: "flip" },
+  laserflip:  { label: "laser flip", dur: 1.5,  kind: "flip" },
+  boneless:   { label: "boneless",   dur: 1.3,  kind: "air" },
+  nocomply:   { label: "no comply",  dur: 1.3,  kind: "air" },
+  grind:      { label: "50-50",      dur: 1.5,  kind: "grind" },
+  boardslide: { label: "boardslide", dur: 1.5,  kind: "grind" },
+  nosegrind:  { label: "nosegrind",  dur: 1.5,  kind: "grind" },
+  tailslide:  { label: "tailslide",  dur: 1.5,  kind: "grind" },
+  land:       { label: "land",       dur: 0.55, kind: "land" },
+  bail:       { label: "bail",       dur: 2.4,  kind: "bail" },
+  getup:      { label: "getup",      dur: 1.3,  kind: "recover" },
 }
 
-export const SHOW = ["cruise", "push", "ollie", "kickflip", "cruise", "shuvit", "bail", "getup"]
+export const TRICK_NAMES = Object.keys(TRICKS)
+export const DUR = Object.fromEntries(TRICK_NAMES.map((s) => [s, TRICKS[s].dur]))
+
+/** Human-facing trick label ("kickflip" -> "kickflip", "treflip" -> "360 flip"). */
+export const trickLabel = (state) => (TRICKS[state] ? TRICKS[state].label : String(state))
+
+/**
+ * Reel played when no agent event is active. It plays every trick once, in an
+ * order that reads like a line: roll, manny, slide, flip, spin, grind, slam,
+ * get up. stateAt() is the ambient counterpart of the agent-driven director.
+ */
+export const SHOW = [
+  "cruise", "push", "manual", "powerslide",
+  // each aerial settles into a short landing before the next pop
+  "ollie", "land", "kickflip", "land", "heelflip", "land",
+  "shuvit", "land", "shuv360", "land", "treflip", "land",
+  "hardflip", "land", "laserflip", "land",
+  "impossible", "land", "boneless", "land", "nocomply", "land",
+  "grind", "land", "boardslide", "land", "nosegrind", "land", "tailslide", "land",
+  "bail", "getup",
+]
 const SHOW_TOTAL = SHOW.reduce((a, s) => a + DUR[s], 0)
 
 export function stateAt(t) {
@@ -45,9 +88,104 @@ export function stateAt(t) {
   return { state: "cruise", lt: 0 }
 }
 
+/** Public pose snapshot used by the mesh renderer (same motion as the boxes). */
+export function bodyPose(state, t) {
+  return pose(state, t)
+}
+
+/**
+ * Pose at a state boundary.
+ *
+ * Tricks used to cut to each other instantly: the board teleported up/down
+ * between manual and cruise, the grind rail dropped 0.28 units into `land`,
+ * arms swung entire quadrants between states. Every consumer (ambient reel or
+ * director) knows the previous state, so blending lives here: for the first
+ * `blendSec` of the new trick, mix the outgoing trick's final pose into the
+ * incoming one. Rotation channels lerp along their existing sweep direction.
+ *
+ * Returns `{ pose, rail }`: `rail` fades the grind scene geometry in when
+ * entering a rail trick and out when leaving one, so the rail does not pop.
+ */
+const MIX_KEYS = [
+  "charY", "charX", "charRot", "crouch", "armNear", "armFar", "legSplit", "kickFoot",
+  "boardY", "boardX", "boardRotX", "boardRotY", "boardRotZ", "boardFollow", "airborne",
+]
+// Angles blend along the shortest arc: a kickflip that finished its full spin
+// must not un-spin through the landing just because the register wrapped 2pi.
+const ANGLE_KEYS = new Set(["charRot", "armNear", "armFar", "boardRotX", "boardRotY", "boardRotZ"])
+const wrapPi = (a) => {
+  a = ((a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI
+  return a
+}
+export function blendedPose(prevState, state, lt, blendSec = 0.14) {
+  const cur = pose(state, lt)
+  if (!prevState || prevState === state || !(lt < blendSec)) return { pose: cur, rail: 1 }
+  const prev = pose(prevState, DUR[prevState])
+  const k = ease(lt / blendSec)
+  const mixed = { ...cur }
+  for (const key of MIX_KEYS) {
+    if (Number.isFinite(cur[key]) && Number.isFinite(prev[key])) {
+      mixed[key] = ANGLE_KEYS.has(key)
+        ? cur[key] + wrapPi(prev[key] - cur[key]) * (1 - k)
+        : lerp(prev[key], cur[key], k)
+    }
+  }
+  const prevGrind = TRICKS[prevState] && TRICKS[prevState].kind === "grind"
+  const curGrind = TRICKS[state] && TRICKS[state].kind === "grind"
+  let rail = 1
+  if (prevGrind && !curGrind) rail = 1 - k
+  else if (curGrind && !prevGrind) rail = k
+  return { pose: mixed, rail }
+}
+
 const clamp01 = (u) => Math.max(0, Math.min(1, u))
 const ease = (u) => { u = clamp01(u); return u * u * (3 - 2 * u) }
 const lerp = (a, b, u) => a + (b - a) * u
+
+/** 0..1 progress of a spin that starts at `from` and lasts `span` of the trick. */
+const spin = (u, from = 0.24, span = 0.46) => ease((u - from) / span)
+
+/**
+ * Aerial arc: a small crouch dip, a sine hop to `peak`, then back to the deck.
+ * Continuous at both ends so 12fps playback never pops.
+ */
+function jumpArc(u, { peak = 0.45, popAt = 0.28, landAt = 0.86, dip = 0.08 } = {}) {
+  if (u < popAt) return -dip * ease(u / popAt)
+  if (u >= landAt) return 0
+  const k = (u - popAt) / (landAt - popAt)
+  return peak * Math.sin(Math.PI * k) - dip * (1 - k)
+}
+
+/** Crouch before the pop, extend in the air, absorb the landing. */
+const popCrouch = (u, landAt = 0.86) =>
+  u < 0.2 ? ease(u / 0.2)
+    : u < 0.36 ? 1 - ease((u - 0.2) / 0.16)
+    : u > landAt ? ease((u - landAt) / (1 - landAt))
+    : 0
+
+/** Arm angles: 0 = straight up, pi = hanging down (dir = [sin(th), cos(th)]). */
+const ARMS_REST = Math.PI * 0.98
+
+/**
+ * 0 = rolling on the deck, 1 = fully airborne. Aerial arm poses used to be
+ * gated on a boolean (`charY > 0.1`), which snapped both arms between two
+ * hard angles in a single frame at takeoff and again mid-descent before the
+ * wheels touched. A continuous ramp over the first ~0.1 units of height
+ * keeps the same peak poses without the pop.
+ */
+const airWeight = (P) => clamp01((P.charY - 0.04) / 0.2)
+
+/**
+ * Aerial arms: the near arm swings up-forward, the far arm trails back.
+ * Sweeping from the hang angle keeps each arm in its own quadrant, so the
+ * silhouette reads as one arm forward and one back instead of the old
+ * identical parallel arms (which collapsed into a single arm in side view).
+ */
+function airArms(P, t, near, far, wob = 0.13, phase = 0) {
+  const a = (P.airborne = airWeight(P))
+  P.armNear = lerp(ARMS_REST, near, a) + wob * a * Math.sin(t * 7 + phase)
+  P.armFar = lerp(-ARMS_REST, far, a) - wob * 0.8 * a * Math.sin(t * 8 + phase)
+}
 
 function rotM(rx, ry, rz) {
   const ca = Math.cos(rx), sa = Math.sin(rx)
@@ -96,8 +234,11 @@ function pose(state, t) {
       const s = Math.sin(t * 5)
       P.charY = 0.02 * s - 0.02
       P.charRot = 0.05 * Math.sin(t * 5 + 2)
-      P.armNear = 0.2 * s
-      P.armFar = -0.25 * s
+      // Relaxed swing: both arms hang near the body, one slightly forward,
+      // the other slightly back. (The old value ~0 put both arms straight
+      // over the shoulders like antennae.)
+      P.armNear = ARMS_REST - 0.24 * s
+      P.armFar = ARMS_REST + 0.24 * s
       break
     }
     case "push": {
@@ -107,8 +248,8 @@ function pose(state, t) {
       P.charRot = 0.1 * kick
       P.charY = 0.02 * Math.sin(u * 12) - 0.02
       P.boardRotZ = -0.06 * kick
-      P.armNear = 0.35 * kick
-      P.armFar = -0.5 * kick
+      P.armNear = lerp(ARMS_REST, 0.9, kick)
+      P.armFar = lerp(-ARMS_REST, -0.6, kick)
       P.legSplit = 0.12 * kick
       break
     }
@@ -124,8 +265,7 @@ function pose(state, t) {
         : u < 0.5 ? lerp(0.5, -0.12, ease((u - 0.36) / 0.14))
         : u < 0.62 ? lerp(-0.12, 0, ease((u - 0.5) / 0.12))
         : 0
-      P.airborne = P.charY > 0.1 ? 1 : 0
-      P.armNear = P.armFar = lerp(0.15, 1.9, P.airborne) + (P.airborne ? 0.2 * Math.sin(t * 8) : 0)
+      airArms(P, t, 0.85, -0.9, 0.2)
       break
     }
     case "kickflip": {
@@ -137,8 +277,7 @@ function pose(state, t) {
         : 0.45 * (1 - ease((u - 0.86) / 0.14))
       P.boardRotX = -Math.PI * 2 * ease((u - 0.24) / 0.44)
       P.boardRotZ = u < 0.3 ? lerp(0, 0.4, ease((u - 0.22) / 0.09)) : u < 0.5 ? lerp(0.4, 0, ease((u - 0.3) / 0.2)) : 0
-      P.airborne = P.charY > 0.1 ? 1 : 0
-      P.armNear = P.armFar = lerp(0.15, 1.8, P.airborne) + (P.airborne ? 0.15 * Math.sin(t * 7) : 0)
+      airArms(P, t, 0.75, -0.85, 0.15)
       break
     }
     case "shuvit": {
@@ -150,8 +289,165 @@ function pose(state, t) {
         : 0.4 * (1 - ease((u - 0.84) / 0.16))
       P.boardRotY = Math.PI * ease((u - 0.24) / 0.42)
       P.boardRotZ = u < 0.3 ? lerp(0, 0.35, ease((u - 0.22) / 0.09)) : u < 0.5 ? lerp(0.35, 0, ease((u - 0.3) / 0.2)) : 0
-      P.airborne = P.charY > 0.1 ? 1 : 0
-      P.armNear = P.armFar = lerp(0.15, 1.7, P.airborne)
+      airArms(P, t, 0.9, -0.75, 0)
+      break
+    }
+    case "hardflip": {
+      const u = t / DUR.hardflip
+      P.charY = jumpArc(u, { peak: 0.46, landAt: 0.88 })
+      P.crouch = popCrouch(u, 0.88)
+      P.boardRotX = -Math.PI * 2 * spin(u) // kickflip rotation
+      P.boardRotY = Math.PI * spin(u) // plus a frontside shuvit
+      P.boardRotZ = u < 0.3 ? lerp(0, 0.42, ease((u - 0.22) / 0.08)) : u < 0.54 ? lerp(0.42, 0, ease((u - 0.3) / 0.24)) : 0
+      airArms(P, t, 0.8, -0.8, 0.12)
+      break
+    }
+    case "laserflip": {
+      const u = t / DUR.laserflip
+      P.charY = jumpArc(u, { peak: 0.5, landAt: 0.88 })
+      P.crouch = popCrouch(u, 0.88)
+      P.boardRotX = Math.PI * 2 * spin(u) // heelflip rotation
+      P.boardRotY = Math.PI * 2 * spin(u) // plus a 360 shuvit
+      P.boardRotZ = u < 0.32 ? lerp(0, -0.4, ease((u - 0.22) / 0.1)) : u < 0.56 ? lerp(-0.4, 0, ease((u - 0.32) / 0.24)) : 0
+      airArms(P, t, 0.9, -0.9, 0.15)
+      break
+    }
+    case "nosegrind": {
+      const s = Math.sin(t * 9)
+      P.charY = 0.24 + 0.008 * s
+      P.crouch = 0.42
+      P.charRot = -0.1
+      P.boardRotZ = -0.3 // nose tipped down onto the rail
+      P.armNear = 1.35
+      P.armFar = -0.45 + 0.06 * s
+      P.legSplit = 0.08
+      break
+    }
+    case "tailslide": {
+      const s = Math.sin(t * 7)
+      P.charY = 0.26
+      P.boardRotY = -Math.PI / 2 // tail leading across the rail
+      P.boardRotZ = 0.05 * s
+      P.crouch = 0.5
+      P.charRot = 0.1
+      P.armNear = 1.5 + 0.06 * s
+      P.armFar = -1.45 - 0.06 * s
+      break
+    }
+    case "manual": {
+      const s = Math.sin(t * 6)
+      P.boardRotZ = 0.5
+      P.boardY = 0.24
+      P.charY = 0.05 + 0.01 * s
+      P.charRot = -0.14
+      P.crouch = 0.12
+      P.armNear = 1.15 + 0.06 * s
+      P.armFar = -1.05 - 0.06 * s
+      break
+    }
+    case "powerslide": {
+      const u = t / DUR.powerslide
+      P.boardRotY = ease(Math.min(1, u * 3))
+      P.boardRotZ = -0.14
+      P.charY = -0.02
+      P.charRot = 0.16
+      P.crouch = 0.5
+      P.armNear = 1.3
+      P.armFar = -1.2
+      P.legSplit = 0.1
+      break
+    }
+    case "grind": {
+      const s = Math.sin(t * 9)
+      P.charY = 0.28 + 0.008 * s
+      P.crouch = 0.35
+      P.charRot = 0.02 * s
+      P.armNear = 1.15 + 0.08 * s
+      P.armFar = -1.1 - 0.08 * s
+      P.legSplit = 0.06
+      P.boardRotZ = 0.02 * s
+      break
+    }
+    case "boardslide": {
+      const s = Math.sin(t * 8)
+      P.charY = 0.26
+      P.boardRotY = Math.PI / 2
+      P.boardRotZ = 0.04 * s
+      P.crouch = 0.45
+      P.charRot = 0.06
+      P.armNear = 1.5 + 0.06 * s
+      P.armFar = -1.45 - 0.06 * s
+      break
+    }
+    case "heelflip": {
+      const u = t / DUR.heelflip
+      P.charY = jumpArc(u)
+      P.crouch = popCrouch(u)
+      P.boardRotX = Math.PI * 2 * spin(u) // heel side; kickflip spins the other way
+      P.boardRotZ = u < 0.3 ? lerp(0, -0.35, ease((u - 0.22) / 0.08)) : u < 0.5 ? lerp(-0.35, 0, ease((u - 0.3) / 0.2)) : 0
+      airArms(P, t, 0.8, -0.9, 0.12)
+      break
+    }
+    case "treflip": {
+      const u = t / DUR.treflip
+      P.charY = jumpArc(u, { peak: 0.52, landAt: 0.88 })
+      P.crouch = popCrouch(u, 0.88)
+      P.boardRotX = -Math.PI * 2 * spin(u)
+      P.boardRotY = Math.PI * 2 * spin(u)
+      P.boardRotZ = u < 0.32 ? lerp(0, 0.4, ease((u - 0.22) / 0.1)) : u < 0.55 ? lerp(0.4, 0, ease((u - 0.32) / 0.23)) : 0
+      airArms(P, t, 0.85, -0.9, 0.15)
+      break
+    }
+    case "impossible": {
+      const u = t / DUR.impossible
+      P.charY = jumpArc(u, { peak: 0.44, landAt: 0.87 })
+      P.crouch = popCrouch(u, 0.87)
+      P.boardRotZ = Math.PI * 2 * spin(u) // wraps end-over-end around the back foot
+      P.boardY = 0.16 * Math.sin(Math.PI * Math.min(1, Math.max(0, (u - 0.24) / 0.5)))
+      airArms(P, t, 0.7, -0.8, 0)
+      break
+    }
+    case "shuv360": {
+      const u = t / DUR.shuv360
+      P.charY = jumpArc(u, { peak: 0.42, landAt: 0.88 })
+      P.crouch = popCrouch(u, 0.88)
+      P.boardRotY = Math.PI * 2 * spin(u)
+      P.boardRotZ = u < 0.3 ? lerp(0, 0.25, ease((u - 0.22) / 0.08)) : u < 0.5 ? lerp(0.25, 0, ease((u - 0.3) / 0.2)) : 0
+      airArms(P, t, 0.8, -0.8, 0)
+      break
+    }
+    case "boneless": {
+      const u = t / DUR.boneless
+      const grab = Math.sin(Math.PI * Math.min(1, u / 0.75))
+      P.charY = jumpArc(u, { peak: 0.3, popAt: 0.24, landAt: 0.82 })
+      P.crouch = 0.75 * grab
+      P.boardRotZ = 0.24 * grab
+      P.boardY = 0.1 * grab
+      P.armNear = 2.5 * grab
+      P.armFar = -0.5 * grab
+      P.airborne = airWeight(P)
+      break
+    }
+    case "nocomply": {
+      const u = t / DUR.nocomply
+      P.charY = jumpArc(u, { peak: 0.28, popAt: 0.24, landAt: 0.84 })
+      P.charX = 0.12 * Math.sin(Math.PI * Math.min(1, u / 0.8))
+      P.kickFoot = u < 0.8 ? ease(u / 0.3) : 1 - ease((u - 0.8) / 0.2)
+      P.boardRotY = Math.PI * 0.85 * spin(u, 0.25, 0.45)
+      P.crouch = 0.35
+      P.armNear = 1.2
+      P.armFar = -1.0
+      P.airborne = airWeight(P)
+      break
+    }
+    case "land": {
+      const u = t / DUR.land
+      P.crouch = 1 - ease(Math.min(1, u * 1.5))
+      P.charY = -0.06 * (1 - ease(u))
+      // Absorb the impact with arms out, then fold them back down — each arm
+      // sweeps through its own side so nothing passes through the "up" pose.
+      P.armNear = lerp(0.9, ARMS_REST, ease(u))
+      P.armFar = lerp(-0.9, -ARMS_REST, ease(u))
       break
     }
     case "bail": {
@@ -267,6 +563,16 @@ function buildBoard(P, parts) {
     parts.push({ ...part(COLORS.wheel, bt([0.34 * sx, -0.055, 0.095 * sz]), [0.045, 0.045, 0.045]), M: mm(rotM(0, 0, 0)) })
 }
 
+/** Grind rail: a thin bar just under the deck plus two posts. `s` fades it in
+ * from the centre so it grows out of the deck instead of popping up. */
+function buildRail(parts, s = 1) {
+  const railY = -0.62
+  parts.push({ ...part(COLORS.rail, [0, railY, 0], [1.45 * s, 0.02, 0.02]) })
+  for (const sx of [-1, 1]) {
+    parts.push({ ...part(COLORS.railPost, [sx * 1.3 * s, railY - 0.16, 0], [0.025, 0.16, 0.025]) })
+  }
+}
+
 const FACES = [
   { ids: [1, 3, 7, 5], axis: "z", s: 1 },
   { ids: [0, 2, 6, 4], axis: "z", s: -1 },
@@ -276,8 +582,8 @@ const FACES = [
   { ids: [0, 1, 3, 2], axis: "x", s: -1 },
 ]
 
-export function renderSkater(w, h, state, lt) {
-  const P = pose(state, lt)
+export function renderSkater(w, h, state, lt, poseOverride = null, railScale = 1) {
+  const P = poseOverride || pose(state, lt)
   const rgba = Buffer.alloc(w * h * 4)
   const zbuf = new Float32Array(w * h)
   const K1 = Math.min(w, h) * 1.25
@@ -286,6 +592,7 @@ export function renderSkater(w, h, state, lt) {
   const parts = []
   buildBody(P, parts)
   buildBoard(P, parts)
+  if (TRICKS[state] && TRICKS[state].kind === "grind" && railScale > 0.001) buildRail(parts, railScale)
 
   // ground shadow
   const airLift = Math.max(0, P.charY)

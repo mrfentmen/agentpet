@@ -1,0 +1,5 @@
+# Local, user-supplied meshes and textures are never committed.
+*
+!.gitignore
+!README.md
+!.gitkeep

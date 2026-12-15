@@ -18,7 +18,7 @@ const chunks = []
 for (let i = 0; i < b64.length; i += 4096) {
   const part = b64.slice(i, i + 4096)
   const isLast = i + 4096 >= b64.length
-  const params = i === 0 ? `q=2,f=100,i=9,a=t,m=${isLast ? 0 : 1}` : `m=${isLast ? 0 : 1}`
+  const params = i === 0 ? `q=2,f=100,i=9,a=T,m=${isLast ? 0 : 1}` : `m=${isLast ? 0 : 1}`
   chunks.push("\x1b_G" + params + ";" + part + "\x1b\\")
 }
 

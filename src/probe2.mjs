@@ -17,7 +17,7 @@ const chunks = []
 for (let i = 0; i < b64.length; i += CHUNK) {
   const part = b64.slice(i, i + CHUNK)
   const isLast = i + CHUNK >= b64.length
-  const params = i === 0 ? `a=t,f=100,i=9,q=2,m=${isLast ? 0 : 1}` : `m=${isLast ? 0 : 1}`
+  const params = i === 0 ? `a=T,f=100,i=9,q=2,m=${isLast ? 0 : 1}` : `m=${isLast ? 0 : 1}`
   chunks.push(`\x1b_G${params};${part}\x1b\\`)
 }
 const minimal1x1 = "\x1b_Gf=24,s=1,v=1,i=8,q=2;AAAAAA==\x1b\\"
